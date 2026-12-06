@@ -237,24 +237,29 @@ Rules:
 
 # ---------- Think → Act → Observe Agent Loop ----------
 
+
 def run_agent(
     user_request: str,
     api_key: str,
-    approve_registration: bool
+    approve_registration: bool,
+    conversation_history=None
 ):
-
     client = Groq(api_key=api_key)
 
+    # Keep previous conversation messages
+    if conversation_history is None:
+        conversation_history = []
+
     messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": user_request},
+        {"role": "system", "content": SYSTEM_PROMPT}
+    ] + conversation_history + [
+        {"role": "user", "content": user_request}
     ]
 
     logs = []
 
     for step in range(1, MAX_STEPS + 1):
 
-        # THINK: Ask the LLM to decide what to do
         response = client.chat.completions.create(
             model=MODEL_ID,
             messages=messages,
@@ -269,16 +274,18 @@ def run_agent(
             assistant_message.model_dump(exclude_none=True)
         )
 
-        # If no tool is required, return the final answer
+        # Final response from assistant
         if not assistant_message.tool_calls:
 
-            return (
+            answer = (
                 assistant_message.content
-                or "The assistant returned an empty response.",
-                logs
+                or "The assistant returned an empty response."
             )
 
-        # ACT: Execute requested tools
+            # Return updated conversation history too
+            return answer, logs, messages[1:]
+
+        # Execute requested tools
         for call in assistant_message.tool_calls:
 
             name = call.function.name
@@ -294,7 +301,6 @@ def run_agent(
             except Exception as exc:
 
                 args = {}
-
                 result = f"Invalid tool arguments: {exc}"
 
                 logs.append({
@@ -349,7 +355,6 @@ def run_agent(
                 except Exception as exc:
                     result = f"Tool error: {exc}"
 
-            # OBSERVE: Record the tool result
             logs.append({
                 "step": step,
                 "stage": "OBSERVE",
@@ -357,20 +362,23 @@ def run_agent(
                 "result": str(result),
             })
 
-            # Send tool result back to the LLM
             messages.append({
                 "role": "tool",
                 "tool_call_id": call.id,
                 "content": str(result),
             })
 
-    return (
-        f"Stopped safely after reaching the {MAX_STEPS}-step limit.",
-        logs
+    answer = (
+        f"Stopped safely after reaching the {MAX_STEPS}-step limit."
     )
+
+    return answer, logs, messages[1:]
 
 
 # ---------- Streamlit User Interface ----------
+
+
+# ---------- Streamlit Conversational UI ----------
 
 st.set_page_config(
     page_title="University Event Assistant",
@@ -382,11 +390,10 @@ st.title("🎓 University Society Event Assistant")
 
 st.caption(
     "CrewAI custom tools · Groq LLM · "
-    "Think → Act → Observe · Human approval"
+    "Conversational AI · Human approval"
 )
 
-
-# ---------- API Key from Streamlit Secrets ----------
+# ---------- API Key ----------
 
 api_key = os.getenv("GROQ_API_KEY")
 
@@ -397,99 +404,145 @@ if not api_key:
         api_key = None
 
 if not api_key:
-
-    st.warning(
-        "Add GROQ_API_KEY to your Streamlit Secrets."
-    )
-
+    st.warning("Add GROQ_API_KEY to Streamlit Secrets.")
     api_key = st.text_input(
         "Groq API key",
         type="password"
     )
 
+# ---------- Initialize Chat Memory ----------
 
-# ---------- User Request ----------
+if "chat_history" not in st.session_state:
+    st.session_state.chat_history = []
 
-st.info(
-    "Ask about event details, remaining seats, "
-    "attendee registration, or a reminder draft."
-)
+if "conversation_history" not in st.session_state:
+    st.session_state.conversation_history = []
 
-request = st.text_area(
-    "What would you like the assistant to do?",
-    placeholder="Example: Where and when is the meetup?",
-    height=110,
-)
+if "last_logs" not in st.session_state:
+    st.session_state.last_logs = []
 
+# ---------- Clear Conversation ----------
+
+col1, col2 = st.columns([3, 1])
+
+with col1:
+    st.info(
+        "You can ask follow-up questions without deleting "
+        "your previous messages."
+    )
+
+with col2:
+    if st.button("Clear chat"):
+        st.session_state.chat_history = []
+        st.session_state.conversation_history = []
+        st.session_state.last_logs = []
+        st.rerun()
 
 # ---------- Human Approval ----------
 
 approve = st.checkbox(
-    "I approve a registration if the assistant requests one. "
-    "(Only applies to this run.)",
-    value=False,
+    "I approve a registration if requested in my next message.",
+    value=False
 )
 
-st.caption(
-    "Registration will only be added when this approval is checked."
+# ---------- Display Previous Messages ----------
+
+for message in st.session_state.chat_history:
+
+    with st.chat_message(message["role"]):
+        st.markdown(message["content"])
+
+# ---------- Chat Input ----------
+
+user_request = st.chat_input(
+    "Ask me anything about the university event..."
 )
 
+if user_request:
 
-# ---------- Run Agent ----------
+    if not api_key:
 
-if st.button(
-    "Run assistant",
-    type="primary",
-    disabled=not (api_key and request.strip())
-):
+        st.error("Please provide your Groq API key.")
 
-    with st.spinner("Assistant is working..."):
+    else:
 
-        try:
+        # Display user's message
+        st.session_state.chat_history.append({
+            "role": "user",
+            "content": user_request
+        })
 
-            answer, logs = run_agent(
-                request.strip(),
-                api_key,
-                approve
-            )
+        with st.chat_message("user"):
+            st.markdown(user_request)
 
-            st.subheader("Assistant response")
-            st.write(answer)
+        # Generate assistant response
+        with st.chat_message("assistant"):
 
-            # ---------- FIXED EXECUTION LOG DISPLAY ----------
+            with st.spinner("Thinking..."):
 
-            with st.expander(
-                "Execution log (Think → Act → Observe)",
-                expanded=True
-            ):
+                try:
 
-                if not logs:
-                    st.info("No tools were needed for this request.")
-
-                for item in logs:
-
-                    st.markdown(
-                        f"**Step {item['step']} — "
-                        f"{item['stage']} — {item['tool']}**"
+                    answer, logs, updated_history = run_agent(
+                        user_request=user_request,
+                        api_key=api_key,
+                        approve_registration=approve,
+                        conversation_history=(
+                            st.session_state.conversation_history
+                        )
                     )
 
-                    # Display tool arguments as JSON
-                    if "arguments" in item:
+                    st.markdown(answer)
 
-                        st.json(item["arguments"])
+                    # Save complete model/tool conversation
+                    st.session_state.conversation_history = (
+                        updated_history
+                    )
 
-                    # Display tool results as normal text
-                    elif "result" in item:
+                    # Save visible conversation
+                    st.session_state.chat_history.append({
+                        "role": "assistant",
+                        "content": answer
+                    })
 
-                        st.code(
-                            str(item["result"]),
-                            language=None
-                        )
+                    st.session_state.last_logs = logs
 
-        except Exception as exc:
+                except Exception as exc:
 
-            st.error(f"Something went wrong: {exc}")
+                    error_message = f"Something went wrong: {exc}"
 
+                    st.error(error_message)
+
+                    st.session_state.chat_history.append({
+                        "role": "assistant",
+                        "content": error_message
+                    })
+
+# ---------- Latest Execution Logs ----------
+
+if st.session_state.last_logs:
+
+    with st.expander(
+        "Execution log (Think → Act → Observe)",
+        expanded=False
+    ):
+
+        for item in st.session_state.last_logs:
+
+            st.markdown(
+                f"**Step {item['step']} — "
+                f"{item['stage']} — {item['tool']}**"
+            )
+
+            if "arguments" in item:
+
+                st.json(item["arguments"])
+
+            elif "result" in item:
+
+                st.code(
+                    str(item["result"]),
+                    language=None
+                )
 
 # ---------- Current Registrations ----------
 
@@ -500,7 +553,8 @@ st.subheader("Current registrations")
 if ATTENDEES_FILE.exists():
 
     with ATTENDEES_FILE.open(
-        newline="", encoding="utf-8"
+        newline="",
+        encoding="utf-8"
     ) as file:
 
         rows = list(csv.DictReader(file))
@@ -521,4 +575,3 @@ if ATTENDEES_FILE.exists():
 else:
 
     st.caption("No registration file found yet.")
-
