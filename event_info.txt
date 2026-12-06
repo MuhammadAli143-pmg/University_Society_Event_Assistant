@@ -1,0 +1,15 @@
+Event: AI & Innovation Society Annual Tech Meetup
+Date: 18 December 2026
+Time: 10:00 AM to 2:00 PM
+Venue: Main Auditorium, University Campus
+Organizer: AI & Innovation Society
+Entry: Free for currently enrolled students
+Registration: Required; maximum capacity is 100 attendees
+What to bring: University student card
+Agenda:
+- 10:00 AM: Check-in
+- 10:30 AM: Welcome and opening remarks
+- 11:00 AM: AI project showcase
+- 12:00 PM: Guest talk on practical AI
+- 1:00 PM: Networking and closing
+Contact: ai.society@example.edu
